@@ -1,0 +1,84 @@
+ATTRIBUTION AND LEGAL NOTES
+===========================
+
+Language versions:
+  Thai: NOTICE.th.md
+  Simplified Chinese: NOTICE.zh-CN.md
+
+SOURCE CREDIT
+-------------
+
+This working tree continues from the SA-MP Mobile source published at:
+
+    https://github.com/siwode1/samp-mobile/
+
+Please keep this source credit when modifying or redistributing the project.
+Changes made in this working tree should be identified as later changes; they
+should not be presented as work written by the upstream authors.
+
+The project's earlier history also credits Alyn SA-MP Mobile:
+
+    https://github.com/Fiki-io/Alyn-Samp-Mobile
+
+The original source headers and attribution notices are kept in place. The
+Alyn credit is part of the project's history and does not replace the
+siwode1/samp-mobile source credit above.
+
+PROJECT LICENSE
+---------------
+
+The project source is marked as GNU General Public License version 3.0.
+See LICENSE for the complete license text. Third-party components have
+their own licenses and notices; see:
+
+    third_party/licenses/THIRD_PARTY_NOTICES.md
+
+Do not remove upstream copyright headers or third-party license notices
+when editing the code.
+
+GAME CONTENT NOT INCLUDED
+-------------------------
+
+This source repository does not provide Rockstar Games proprietary files.
+
+The following must be supplied locally by the user from a game copy they
+are entitled to use:
+
+  * GTA: San Andreas Android v2.10 native libraries, including libGTASA.so
+    and libImmEmulatorJ.so.
+  * GTA:SA APK assets and game data, including OBB files and related files.
+  * Any other proprietary game resources required by the local build.
+
+These files are not part of the source code and must not be committed to
+the repository or redistributed with project source.
+
+Commercial UI fonts have been removed from the project and replaced with
+open-source font resources. The repository records the font licenses in
+third_party/licenses/THIRD_PARTY_NOTICES.md.
+
+THIRD-PARTY COMPONENTS
+----------------------
+
+The project includes or references components such as AndroidModLoader,
+MonetLoaderOSS, Dear ImGui, spdlog, RapidJSON, RakNet, Opus, OpenAL Soft,
+UnRAR, 7-Zip, and other libraries. Each component remains subject to its
+own license and attribution requirements. The complete list and available
+license texts are in third_party/licenses/.
+
+BASS / BASS_SSL are distributed under the terms supplied by Un4seen
+Developments. The upstream terms allow free non-commercial use; commercial
+distribution requires a separate license:
+https://www.un4seen.com/
+
+UnRAR has additional conditions. Read third_party/licenses/UnRAR-License.txt
+before modifying or redistributing that component.
+
+DISCLAIMER
+----------
+
+This project is not affiliated with, sponsored by, or endorsed by Rockstar
+Games, Take-Two Interactive, or the official SA-MP team.
+
+GTA: San Andreas, its game data, trademarks and proprietary files remain
+the property of their respective rights holders. Do not distribute game
+binaries, assets, OBB files or packages containing them.
