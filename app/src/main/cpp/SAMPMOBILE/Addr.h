@@ -10,6 +10,8 @@ public:
 	// ---- Hooks & branch sites ----
 	static constexpr uintptr_t CModelInfo_ms_modelInfoPtrs = !VER_x32 ? 0xB666E0 : 0x91DCB8;
 	static constexpr uintptr_t ms_atomicModelStore = !VER_x32 ? 0xA06668 : 0x820738;
+	// GTA:SA v2.10 IDA: 92 CClumpModelInfo entries, 4/8-byte store header.
+	static constexpr uintptr_t ms_clumpModelStore = !VER_x32 ? 0xB024F0 : 0x8E4310;
 	static constexpr uintptr_t ms_pedModelStore = !VER_x32 ? 0xB5CB80 : 0x915FC8;
 	static constexpr uintptr_t CPed_ProcessControl = !VER_x32 ? 0x598730 : 0x4A2540;
 	static constexpr uintptr_t CPed_UpdatePosition_BranchBL1 = !VER_x32 ? CPed_ProcessControl + 0x5EC : CPed_ProcessControl + 0x552;
@@ -77,6 +79,29 @@ public:
 	static constexpr uintptr_t CRadar_DrawCoordBlip_patch = !VER_x32 ? 0x52522C : 0x43FE5A;
 	static constexpr uintptr_t CRadar_DrawEntityBlip_patch = !VER_x32 ? 0x525E14 : 0x4409AE;
 	static constexpr uintptr_t FindPlayerInfoForThisPlayerPed_patch = !VER_x32 ? 0x59BAD0 : 0x4A5398;
+
+	// ---- RenderWare RpUVAnim: param read-base + RunUVAnim gate (Patches.cpp) ----
+	// arm64-v8a only: the RpUVAnim *param* (rotate/pivot) apply path reads the interpolated
+	// key-frame payload at the key-frame base (+0x0C) instead of the interp-frame base
+	// (+0x10), so rotation and all five translate/scale fields come out one float low.
+	// Measured in this exact libGTASA.so: the writers RpUVAnimParamKeyFrameInterpolate
+	// 0x25E634 and RpUVAnimParamKeyFrameBlend 0x25E6F4 store pOut at +0x10..+0x24, and
+	// RpUVAnimLinearKeyFrameApply 0x25E2F4 plus the inlined linear branch
+	// 0x25F438..0x25F470 load +0x10..+0x24, while RpUVAnimParamKeyFrameApply 0x25E568 and
+	// the inlined param branch 0x25F49C..0x25F4E8 load +0x0C..+0x20.
+	// armeabi-v7a has NO such defect: both structures put their data at +0x08 there, and
+	// every reader/writer uses +0x08..+0x1C. Never mirror the +4 displacements onto ARM32.
+	static constexpr uintptr_t RpUVAnimParamKeyFrameApply  = !VER_x32 ? 0x25E568 : 0x1C9F30;
+	static constexpr uintptr_t RpMaterialUVAnimApplyUpdate = !VER_x32 ? 0x25F2FC : 0x1CA98C;
+	// RunUVAnim is a 1-byte .bss flag (arm64 0x89AA88 / arm32 0x6BD1E4, runtime default 0)
+	// that gates the whole interpolation path. A one-time "= true" is not enough: on arm64
+	// RpMaterialSetUVAnim 0x25F580 brackets RtAnimInterpolatorSetCurrentAnim with
+	// Set360UVAnimHack(true)/(false) 0x287D24 and clears it again, and on arm32 nothing
+	// ever sets it. NOP both flag tests so the flag value stops mattering.
+	static constexpr uintptr_t RtAnimInterpolatorAddAnimTime    = !VER_x32 ? 0x2887B4 : 0x1EB530;
+	static constexpr uintptr_t RtAnimInterpolatorSetCurrentAnim = !VER_x32 ? 0x288460 : 0x1EB284;
+	static constexpr uintptr_t UVAnimGate_AddAnimTime    = !VER_x32 ? 0x288874 : 0x1EB5E8; // cbz w8 / beq
+	static constexpr uintptr_t UVAnimGate_SetCurrentAnim = !VER_x32 ? 0x28850C : 0x1EB318; // cbz w9 / cbz r0
 
 	// Radar color-translation patches (Patches.cpp: fix black markers without clobbering CHudColours* this)
 	static constexpr uintptr_t CRadar_Draw3dMarkers_colorBranch   = !VER_x32 ? 0x52737C : 0x442120;

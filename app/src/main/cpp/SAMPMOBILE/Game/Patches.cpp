@@ -285,12 +285,62 @@ void Patches::apply()
 		patches::Scope::Online, g_saSym->Abs<uintptr_t>(addr::_rwOpenGLRasterCreate_patch),
 		!VER_x32 ? "\x22\x00\x80\x52" : "\x01\x22", !VER_x32 ? 4 : 2);
 
-	// fix texture animation
+	// ---- RenderWare UV texture animation (RpUVAnim) ----
+	// RunUVAnim is a 1-byte .bss flag (default 0) that gates the whole interpolation
+	// path, so UV anims stay frozen while it is clear. Setting it once is not enough on
+	// arm64: RpMaterialSetUVAnim (0x25F580) brackets RtAnimInterpolatorSetCurrentAnim
+	// with Set360UVAnimHack(true)/(false) 0x287D24 and clears the flag again, and on
+	// arm32 nothing ever sets it. NOP both flag tests below so the gate stops depending
+	// on the flag at all; the read-base fix is arm64-only (see Addr.h for the evidence).
 	if (auto* pRunUVAnim = eng::as<bool*>(eng::Sym::RunUVAnim)) {
 		*pRunUVAnim = true;
 		patches::registerData("RunUVAnim", "Enable RenderWare UV texture animations",
 			patches::Scope::Online, eng::addr(eng::Sym::RunUVAnim));
 	}
+
+#if VER_x32
+	// Thumb-16 sites, and registerBytes writes one aligned 32-bit word, so the low
+	// halfword becomes 0xBF00 (nop) and the high halfword re-emits the following
+	// shipped instruction unchanged:
+	//   0x1EB318  cbz r0, loc_1EB34A -> nop   (0x1EB31A stays 0xF8DA, first half of ldr.w r0,[r10,#0x28])
+	//   0x1EB5E8  beq loc_1EB688     -> nop   (0x1EB5EA stays 0x6868 ldr r0,[anim,#4])
+	patches::registerBytes("UVAnim.Gate.SetCurrentAnim", "UV anim gate: SetCurrentAnim flag test (thumb nop)",
+		patches::Scope::Online, g_saSym->Abs<uintptr_t>(addr::UVAnimGate_SetCurrentAnim), "\x00\xBF\xDA\xF8", 4);
+	patches::registerBytes("UVAnim.Gate.AddAnimTime", "UV anim gate: AddAnimTime flag test (thumb nop)",
+		patches::Scope::Online, g_saSym->Abs<uintptr_t>(addr::UVAnimGate_AddAnimTime), "\x00\xBF\x68\x68", 4);
+	// No read-base patch on ARM32: both RpUVAnim structures put their data at +0x08 and
+	// every reader and writer already uses +0x08..+0x1C. Shifting by +4 here would read
+	// one field past the 0x20-byte object and create the defect instead of fixing it.
+#else
+	// Flag tests are ADRP/LDR/LDRB/CBZ; nop the CBZ (was 0x340006E8 / 0x34000269).
+	patches::registerBytes("UVAnim.Gate.AddAnimTime", "UV anim gate: AddAnimTime flag test (nop)",
+		patches::Scope::Online, g_saSym->Abs<uintptr_t>(addr::UVAnimGate_AddAnimTime), "\x1F\x20\x03\xD5", 4);
+	patches::registerBytes("UVAnim.Gate.SetCurrentAnim", "UV anim gate: SetCurrentAnim flag test (nop)",
+		patches::Scope::Online, g_saSym->Abs<uintptr_t>(addr::UVAnimGate_SetCurrentAnim), "\x1F\x20\x03\xD5", 4);
+
+	// Read-base fix: one LDR displacement per site, +4 (one float), 6 per function.
+	// Field order differs from the arm32 build, but the "+4 on every site" rule is
+	// uniform. Each entry is guarded by the original word in its comment.
+	struct UvReadSite { const char* name; uintptr_t off; uint32_t repl; };
+	static const UvReadSite kUvReadSites[] = {
+		{ "UVAnim.ParamApply.site1", addr::RpUVAnimParamKeyFrameApply + 0x30, 0xB9401668u }, // ldr w8,[x19,#0x14] (was 0xB9401268 #0x10)
+		{ "UVAnim.ParamApply.site2", addr::RpUVAnimParamKeyFrameApply + 0x38, 0xB9401E68u }, // ldr w8,[x19,#0x1C] (was 0xB9401A68 #0x18)
+		{ "UVAnim.ParamApply.site3", addr::RpUVAnimParamKeyFrameApply + 0x44, 0xB9401A68u }, // ldr w8,[x19,#0x18] (was 0xB9401668 #0x14)
+		{ "UVAnim.ParamApply.site4", addr::RpUVAnimParamKeyFrameApply + 0x54, 0xB9402268u }, // ldr w8,[x19,#0x20] (was 0xB9401E68 #0x1C)
+		{ "UVAnim.ParamApply.site5", addr::RpUVAnimParamKeyFrameApply + 0x5C, 0xB9402668u }, // ldr w8,[x19,#0x24] (was 0xB9402268 #0x20)
+		{ "UVAnim.ParamApply.rot",   addr::RpUVAnimParamKeyFrameApply + 0x80, 0xBD401260u }, // ldr s0,[x19,#0x10] (was 0xBD400E60 #0x0C) uv rotation angle
+		{ "UVAnim.ApplyUpdate.site1", addr::RpMaterialUVAnimApplyUpdate + 0x1A0, 0xB94016C8u }, // ldr w8,[x22,#0x14] (was 0xB94012C8 #0x10)
+		{ "UVAnim.ApplyUpdate.site2", addr::RpMaterialUVAnimApplyUpdate + 0x1A8, 0xB9401EC8u }, // ldr w8,[x22,#0x1C] (was 0xB9401AC8 #0x18)
+		{ "UVAnim.ApplyUpdate.site3", addr::RpMaterialUVAnimApplyUpdate + 0x1B0, 0xB9401AC8u }, // ldr w8,[x22,#0x18] (was 0xB94016C8 #0x14)
+		{ "UVAnim.ApplyUpdate.site4", addr::RpMaterialUVAnimApplyUpdate + 0x1C4, 0xB94022C8u }, // ldr w8,[x22,#0x20] (was 0xB9401EC8 #0x1C)
+		{ "UVAnim.ApplyUpdate.site5", addr::RpMaterialUVAnimApplyUpdate + 0x1CC, 0xB94026C8u }, // ldr w8,[x22,#0x24] (was 0xB94022C8 #0x20)
+		{ "UVAnim.ApplyUpdate.rot",   addr::RpMaterialUVAnimApplyUpdate + 0x1EC, 0xBD4012C0u }, // ldr s0,[x22,#0x10] (was 0xBD400EC0 #0x0C) uv rotation angle
+	};
+	for (const UvReadSite& site : kUvReadSites) {
+		patches::registerBytes(site.name, "UV anim param read-base +4 (arm64)",
+			patches::Scope::Online, g_saSym->Abs<uintptr_t>(site.off), &site.repl, sizeof(site.repl));
+	}
+#endif
 
 	// fix black markers (CRadar color translation; preserve r0/x0 = &HudColour for CHudColours::GetIntColour)
 #if VER_x32
