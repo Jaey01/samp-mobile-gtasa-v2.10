@@ -352,7 +352,7 @@ public class SampQuery {
             }
         }
         try {
-            return new String(bytes, charset);
+            return new String(bytes, "CP874".equalsIgnoreCase(charset) ? "windows-874" : charset);
         } catch (UnsupportedEncodingException e) {
             return new String(bytes, StandardCharsets.UTF_8);
         }
@@ -386,6 +386,12 @@ public class SampQuery {
         }
 
         String hint = serverLangHint == null ? "" : serverLangHint.toLowerCase(java.util.Locale.US);
+        boolean hintThai = hint.contains("thai") || hint.contains("ไทย") || ServerFilterEngine.containsWord(hint, "th");
+        if (hintThai || (hint.isEmpty() && ("CP874".equalsIgnoreCase(preferredCjkCharset) || "TIS-620".equalsIgnoreCase(preferredCjkCharset)))) {
+            String thaiCharset = "TIS-620".equalsIgnoreCase(preferredCjkCharset) ? "TIS-620" : "windows-874";
+            String thai = ServerFilterEngine.tryStrictDecode(bytes, ServerFilterEngine.charsetOrNull(thaiCharset));
+            if (thai != null && (hintThai || thai.chars().anyMatch(c -> c >= 0x0E01 && c <= 0x0E5B))) return thai;
+        }
         boolean hintCjk = hint.contains("chin") || hint.contains("zh") || hint.contains("中文")
                 || ServerFilterEngine.containsWord(hint, "cn") || ServerFilterEngine.containsWord(hint, "tw");
         if (!hintCjk) {

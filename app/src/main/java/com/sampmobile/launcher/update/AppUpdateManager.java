@@ -168,7 +168,7 @@ public final class AppUpdateManager {
         if (manifest.sizeBytes > 0) {
             msg.append(String.format(Locale.US, I18n.tr("\n安装包大小：%s"), formatBytes(manifest.sizeBytes)));
         }
-        String notes = manifest.localizedChangelog(I18n.isEnglish());
+        String notes = manifest.localizedChangelog(I18n.language());
         if (!notes.isEmpty()) {
             msg.append(I18n.tr("\n\n更新内容：\n")).append(notes);
         }
@@ -177,7 +177,7 @@ public final class AppUpdateManager {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle(mandatory ? I18n.tr("发现重要更新") : I18n.tr("发现新版本"))
                 .setMessage(msg.toString())
-                .setCancelable(!mandatory);
+                .setCancelable(true);
 
         if (manifest.hasDirectDownload()) {
             builder.setPositiveButton(I18n.tr("立即更新"), (d, w) ->
@@ -187,11 +187,9 @@ public final class AppUpdateManager {
                     openInBrowser(activity, manifest.releasePageUrl));
         }
 
-        if (mandatory) {
-            builder.setNegativeButton(I18n.tr("浏览器下载"), (d, w) ->
-                    openInBrowser(activity, manifest.releasePageUrl));
-        } else {
-            builder.setNegativeButton(I18n.tr("稍后"), null);
+        // Cancel must dismiss only, including mandatory update notices.
+        builder.setNegativeButton(I18n.tr("取消"), null);
+        if (!mandatory) {
             builder.setNeutralButton(I18n.tr("忽略此版本"), (d, w) ->
                     getPrefs(activity).edit().putInt(KEY_IGNORED_VERSION, manifest.versionCode).apply());
         }

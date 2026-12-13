@@ -103,6 +103,8 @@ public final class ClientSettings {
             new StringOption("UTF-8", "UTF-8", 1),
             new StringOption("BIG5", "BIG5", 2),
             new StringOption("CP1251", "CP1251", 3),
+            new StringOption("CP874", "Windows-874 (Thai)", 4),
+            new StringOption("TIS-620", "TIS-620 (Thai)", 5),
     };
 
     public static final IntOption[] FPS_LIMITS = {

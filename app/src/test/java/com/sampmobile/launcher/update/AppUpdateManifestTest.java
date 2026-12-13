@@ -101,6 +101,14 @@ public class AppUpdateManifestTest {
     }
 
     @Test
+    public void thaiChangelogAndFallback() throws Exception {
+        String prefix = "{\"schema\":1,\"versionCode\":10015,\"versionName\":\"1.0.2\",\"releasePageUrl\":\"https://open-mp.cn/download\",";
+        assertEquals("แก้ไขข้อผิดพลาด", AppUpdateManifest.parse(prefix + "\"changelogTh\":\"แก้ไขข้อผิดพลาด\"}").localizedChangelog("th"));
+        assertEquals("Fixed bugs", AppUpdateManifest.parse(prefix + "\"changelogEn\":\"Fixed bugs\"}").localizedChangelog("th"));
+        assertEquals("", AppUpdateManifest.parse(prefix + "\"changelog\":\"修复问题\"}").localizedChangelog("th"));
+    }
+
+    @Test
     public void allowsBrowserOnlyReleaseNoticeWithoutDirectApk() throws Exception {
         AppUpdateManifest notice = AppUpdateManifest.parse(
                 "{\"schema\":1,\"versionCode\":10015,\"versionName\":\"1.0.2\",\"releasePageUrl\":\"https://open-mp.cn/download\"}");

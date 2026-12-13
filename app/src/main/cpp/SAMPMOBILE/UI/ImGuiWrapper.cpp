@@ -129,6 +129,12 @@ bool ImGuiWrapper::initialize()
 		mergeFont(m_font, "chinese.ttf", atlasFontSize, glyphRanges);
 	}
 
+	// Android system font fallback for Thai glyphs missing from the game fonts.
+	static const ImWchar thaiRanges[] = {0x0E01, 0x0E5B, 0};
+	mergeFont(m_font, "thai.ttf", atlasFontSize, thaiRanges);
+	mergeFont(m_font, "/system/fonts/NotoSansThai-Regular.ttf", atlasFontSize, thaiRanges);
+	mergeFont(m_font, "/system/fonts/NotoSansThaiUI-Regular.ttf", atlasFontSize, thaiRanges);
+
 	m_weapFont = loadFont("gtaweap3.ttf", atlasFontSize, io.Fonts->GetGlyphRangesDefault());
 
 	createFontTexture();
@@ -224,7 +230,7 @@ void ImGuiWrapper::mergeFont(ImFont* base, const std::string& font_name, float f
 		return;
 	}
 
-	std::string fontPath = m_fontsPath + font_name;
+	std::string fontPath = !font_name.empty() && font_name[0] == '/' ? font_name : m_fontsPath + font_name;
 	FILE* test = fopen(fontPath.c_str(), "rb");
 	if (test == nullptr) {
 		return;

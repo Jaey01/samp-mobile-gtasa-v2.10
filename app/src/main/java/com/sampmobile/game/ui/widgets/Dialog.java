@@ -242,7 +242,7 @@ public class Dialog {
 
         byte[] encoded;
         try {
-            encoded = safeStr.getBytes(charset);
+            encoded = safeStr.getBytes("CP874".equalsIgnoreCase(charset) ? "windows-874" : charset);
         } catch (UnsupportedEncodingException e) {
             encoded = safeStr.getBytes(StandardCharsets.UTF_8);
         }

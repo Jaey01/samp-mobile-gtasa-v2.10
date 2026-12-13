@@ -228,7 +228,7 @@ public class UI implements Dialog.Listener, Keyboard.Listener, HeightProvider.Li
         byte[] ret;
 
         try {
-            ret = str.getBytes(charset);
+            ret = str.getBytes("CP874".equalsIgnoreCase(charset) ? "windows-874" : charset);
         } catch (UnsupportedEncodingException e) {
             ret = str.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         }

@@ -38,6 +38,7 @@ public final class AppUpdateManifest {
     public final long sizeBytes;
     public final String changelogZh;
     public final String changelogEn;
+    public final String changelogTh;
     public final String releasePageUrl;
 
     private AppUpdateManifest(
@@ -51,6 +52,7 @@ public final class AppUpdateManifest {
             long sizeBytes,
             String changelogZh,
             String changelogEn,
+            String changelogTh,
             String releasePageUrl) {
         this.schema = schema;
         this.versionCode = versionCode;
@@ -62,6 +64,7 @@ public final class AppUpdateManifest {
         this.sizeBytes = sizeBytes;
         this.changelogZh = changelogZh;
         this.changelogEn = changelogEn;
+        this.changelogTh = changelogTh;
         this.releasePageUrl = releasePageUrl;
     }
 
@@ -151,6 +154,7 @@ public final class AppUpdateManifest {
         String changelogGeneric = optString(root, "changelog").trim();
         String changelogZh = optString(root, "changelogZh").trim();
         String changelogEn = optString(root, "changelogEn").trim();
+        String changelogTh = optString(root, "changelogTh").trim();
         if (changelogZh.isEmpty()) changelogZh = changelogGeneric;
         if (changelogEn.isEmpty()) changelogEn = changelogGeneric;
 
@@ -165,6 +169,7 @@ public final class AppUpdateManifest {
                 sizeBytes,
                 changelogZh,
                 changelogEn,
+                changelogTh,
                 releasePageUrl);
     }
 
@@ -191,6 +196,15 @@ public final class AppUpdateManifest {
             }
         }
         return out;
+    }
+
+    public String localizedChangelog(String language) {
+        if ("th".equalsIgnoreCase(language)) {
+            if (!changelogTh.isEmpty()) return changelogTh;
+            // Never display Chinese-only release notes in the Thai UI.
+            return changelogEn.matches("(?s).*\\p{IsHan}.*") ? "" : changelogEn;
+        }
+        return localizedChangelog("en".equalsIgnoreCase(language));
     }
 
     public String localizedChangelog(boolean english) {
