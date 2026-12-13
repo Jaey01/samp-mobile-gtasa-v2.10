@@ -10,6 +10,14 @@
 namespace sa {
 class CClumpModelInfo : public CBaseModelInfo {
 public:
+	void Init()
+	{
+		Memory::callFunction(*(void**) (vtable + 7 * sizeof(void*)), this);
+	}
+	void Shutdown()
+	{
+		Memory::callFunction(*(void**) (vtable + 8 * sizeof(void*)), this);
+	}
 	uint32_t m_animFileIndex;
 };
 VALIDATE_SIZE(CClumpModelInfo, (VER_x32 ? 0x3C : 0x50));

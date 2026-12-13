@@ -20,6 +20,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <vector>
+#include <memory>
+#include <new>
+#include <fstream>
+#include <unordered_map>
+#include <string>
 
 static bool resolve_case_insensitive(const char* base, const char* relIn, char* relOut, size_t outSize)
 {
@@ -155,6 +161,48 @@ check_mod:
 	return result;
 }
 
+// Keep the original 92 entries in the engine store. Overflow objects must not
+// increment its count: engine shutdown iterates the fixed array by that count.
+namespace {
+constexpr uint32_t kNativeClumpCapacity = 92;
+struct OverflowClump { int id; std::unique_ptr<sa::CClumpModelInfo> model; };
+std::vector<OverflowClump> s_overflowClumps;
+}
+
+DECL_HOOK(void, CModelInfo_ShutDown)
+{
+    auto** table = Patches::modelInfoPtrs();
+    for (auto& entry : s_overflowClumps) {
+        entry.model->Shutdown();
+        if (table && table[entry.id] == entry.model.get()) table[entry.id] = nullptr;
+    }
+    s_overflowClumps.clear();
+    CModelInfo_ShutDown();
+}
+
+DECL_HOOK(sa::CClumpModelInfo *, CModelInfo_AddClumpModel, int id)
+{
+    if (id < 0 || id >= artwork::kRelocatedModelTableSize) return nullptr;
+    auto** table = Patches::modelInfoPtrs();
+    if (!table) return nullptr;
+    const auto* count = g_saSym->Abs<const uint32_t*>(addr::ms_clumpModelStore);
+    if (*count < kNativeClumpCapacity) return CModelInfo_AddClumpModel(id);
+    const uintptr_t vtable = eng::vmtSlot(eng::Sym::vtable_CClumpModelInfo, 1);
+    if (!vtable) return nullptr;
+    if (table[id]) {
+        return table[id]->vtable == vtable ? static_cast<sa::CClumpModelInfo*>(table[id]) : nullptr;
+    }
+    auto model = std::unique_ptr<sa::CClumpModelInfo>(new (std::nothrow) sa::CClumpModelInfo{});
+    if (!model) return nullptr;
+    model->vtable = vtable;
+    model->Init();
+    auto* result = model.get();
+    s_overflowClumps.push_back({id, std::move(model)});
+    table[id] = result;
+    spdlog::debug("Clump model overflow: id={} extra={}", id, s_overflowClumps.size());
+    return result;
+}
+
 DECL_HOOK(sa::CPedModelInfo *, CModelInfo_AddPedModel, int id)
 {
 	if (id < 0 || id >= artwork::kRelocatedModelTableSize) return nullptr;
@@ -228,6 +276,38 @@ DECL_HOOK(void, CStreaming_SetMissionDoesntRequireModel_Art, int id)
 	CStreaming_SetMissionDoesntRequireModel_Art(id);
 }
 
+// Exact DB lookup: the global GetTexture() searches all registered DBs and
+// can return the GTA3 duplicate instead of the SA-MP raster.
+static RwTexture* findTextureInExactDatabase(const char* dbName, const char* name)
+{
+    auto* db = sa::TextureDatabaseRuntime::GetDatabase(dbName);
+    if (!db || !g_saSym) return nullptr;
+    // Export verified in both v2.10 ABIs; GetRWTexture returns a borrowed texture.
+    using GetRWTextureFn = RwTexture* (*)(sa::TextureDatabaseRuntime*, int);
+    static const auto getRWTexture = g_saSym->GetSymbol<GetRWTextureFn>(
+        "_ZN22TextureDatabaseRuntime12GetRWTextureEi");
+    if (!getRWTexture) return nullptr;
+    bool detail = false;
+    const int entry = eng::fn::TextureDatabaseRuntime_GetEntry<int>(db, name, &detail);
+    return entry >= 0 ? getRWTexture(db, entry) : nullptr;
+}
+
+static RwTexture* findRainbowTexture(const char* name)
+{
+    if (!name || strcasecmp(name, "ws_gayflag1") != 0) return nullptr;
+    if (ModLoader::isEnabled()) {
+        for (const auto& extraDb : ModLoader::extraTexDbs()) {
+            if (auto* tex = findTextureInExactDatabase(extraDb.c_str(), name)) return tex;
+        }
+    }
+    auto* tex = findTextureInExactDatabase("samp", "ws_gayflag1");
+    if (tex && tex->raster) {
+        spdlog::info("Rainbow texture: selected SAMP ws_gayflag1");
+        return tex;
+    }
+    return nullptr;
+}
+
 DECL_HOOK(RwTexture *, RwTextureRead_Art, const char *name, const char *mask)
 {
 	if (name && *name) {
@@ -236,6 +316,10 @@ DECL_HOOK(RwTexture *, RwTextureRead_Art, const char *name, const char *mask)
 			return tex;
 		}
 	}
+    if (auto* tex = findRainbowTexture(name)) {
+        tex->refCount++;
+        return tex;
+    }
 	return RwTextureRead_Art(name, mask);
 }
 
@@ -355,6 +439,72 @@ static RwTexture *findTextureInDatabase(const char *dbName, const char *texture_
 	return texture;
 }
 
+namespace {
+// Some shipped mobile SAMP texture indexes use affiliate rows rather than
+// storing a raster under every PC texture name. Only consult this index after
+// the ordinary engine/dictionary lookup has failed.
+struct SampTextureIndex {
+    struct Entry { std::string name, target; };
+    std::unordered_map<std::string, Entry> exact;
+    std::unordered_map<std::string, std::string> folded;
+
+    static std::string fold(std::string name) {
+        for (char& ch : name) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+        }
+        return name;
+    }
+
+    SampTextureIndex() {
+        char rel[512]{};
+        constexpr const char* path = "texdb/samp/samp.txt";
+        if (!ModLoader::resolve(path, rel, sizeof(rel)) &&
+            !resolve_case_insensitive(Client::gameDir(), path, rel, sizeof(rel))) return;
+        std::ifstream file(std::string(Client::gameDir()) + "/" + rel);
+        std::string line;
+        while (std::getline(file, line)) {
+            const auto first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] != '"') continue;
+            const auto end = line.find('"', first + 1);
+            if (end == std::string::npos || end == first + 1) continue;
+            std::string name = line.substr(first + 1, end - first - 1);
+            if (name.size() >= sizeof(RwTexture::name)) continue;
+            std::string target;
+            const auto pos = line.find("affiliate=", end + 1);
+            if (pos != std::string::npos) {
+                const auto start = pos + sizeof("affiliate=") - 1;
+                target = line.substr(start, line.find_first_of("\" \t\r", start) - start);
+                if (target.empty() || target.size() >= sizeof(RwTexture::name)) continue;
+            } else if (line.find("img=", end + 1) == std::string::npos) {
+                continue;
+            }
+            exact.emplace(name, Entry{name, target});
+            const auto key = fold(name);
+            // Prefer a real raster over its case-only affiliate.
+            if (target.empty()) folded[key] = name;
+            else folded.emplace(key, name);
+        }
+    }
+
+    std::string resolve(const char* requested) const {
+        std::string name(requested);
+        // Bounded traversal also rejects corrupt cyclic affiliate chains.
+        for (int depth = 0; depth < 8; ++depth) {
+            auto it = exact.find(name);
+            if (it == exact.end()) {
+                auto alias = folded.find(fold(name));
+                if (alias == folded.end()) return {};
+                it = exact.find(alias->second);
+                if (it == exact.end()) return {};
+            }
+            if (it->second.target.empty()) return it->second.name;
+            name = it->second.target;
+        }
+        return {};
+    }
+};
+}
+
 DECL_HOOK(RwTexture *, CTxdStore_TxdStoreFindCB, const char *texture_name)
 {
 	if (!texture_name || !*texture_name)
@@ -372,6 +522,8 @@ DECL_HOOK(RwTexture *, CTxdStore_TxdStoreFindCB, const char *texture_name)
 			}
 		}
 	}
+
+    if (auto* tex = findRainbowTexture(texture_name)) return tex;
 
 	static const char *kBaseTexDbs[] = {"gta_int", "gta3", "samp", "menu", "mobile", "samp_extra", "cutscene"};
 	for (const char *db : kBaseTexDbs)
@@ -394,6 +546,22 @@ DECL_HOOK(RwTexture *, CTxdStore_TxdStoreFindCB, const char *texture_name)
 		current = sa::CTxdStore::GetTxdParent(current);
 	}
 
+    // The normal loops skip already-registered DBs. Check them without
+    // unregistering anything owned by the engine.
+    const auto& registered = sa::TextureDatabaseRuntime::registered();
+    if (registered.dataPtr && registered.numEntries > 0) {
+        if (RwTexture* texture = sa::TextureDatabaseRuntime::GetTexture(texture_name)) return texture;
+    }
+    if (Client::gameDir() && *Client::gameDir() && sa::TextureDatabaseRuntime::GetDatabase("samp")) {
+        static const SampTextureIndex index;
+        const std::string canonical = index.resolve(texture_name);
+        if (!canonical.empty() && canonical != texture_name) {
+            if (RwTexture* texture = findTextureInExactDatabase("samp", canonical.c_str())) {
+                spdlog::info("SAMP texture affiliate fallback: {} -> {}", texture_name, canonical);
+                return texture;
+            }
+        }
+    }
 	return nullptr;
 }
 
@@ -529,6 +697,9 @@ void InstallStreamingHooks()
 	REG_HOOK(Boot, TextureDatabaseRuntime_Register, TextureDatabaseRuntime_Register, "Null-safe texture DB register");
 	REG_HOOK(Boot, CStreaming_Init2, CStreaming_Init2, "Expand streaming memory budget");
 	REG_HOOK(Boot, CGame_InitialiseRenderWare, CGame_InitialiseRenderWare, "Load extra texdbs & custom fonts");
+	if (REG_HOOK(Boot, CModelInfo_ShutDown, CModelInfo_ShutDown, "Release overflow clump model store")) {
+		REG_HOOK(Boot, CModelInfo_AddClumpModel, CModelInfo_AddClumpModel, "Expand clump model store beyond 92 entries");
+	}
 	REG_HOOK(Boot, CModelInfo_AddPedModel, CModelInfo_AddPedModel, "Ped model store override");
 	REG_HOOK(Boot, CModelInfo_AddAtomicModel, CModelInfo_AddAtomicModel, "Atomic model store override");
 	REG_HOOK(Boot, CPools_Initialise, CPools_Initialise, "Expanded entity pools");

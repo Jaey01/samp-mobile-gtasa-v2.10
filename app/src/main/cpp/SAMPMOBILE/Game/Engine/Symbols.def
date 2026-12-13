@@ -96,6 +96,7 @@ SYM_DATA(vtable_CDamageAtomicModelInfo, "_ZTV22CDamageAtomicModelInfo", void, Re
 SYM_DATA(vtable_CLodAtomicModelInfo, "_ZTV19CLodAtomicModelInfo", void, Required) // vtable for CLodAtomicModelInfo
 SYM_DATA(vtable_CTimeModelInfo, "_ZTV14CTimeModelInfo", void, Required) // vtable for CTimeModelInfo
 SYM_DATA(vtable_CLodTimeModelInfo, "_ZTV17CLodTimeModelInfo", void, Required) // vtable for CLodTimeModelInfo
+SYM_DATA(vtable_CClumpModelInfo, "_ZTV15CClumpModelInfo", void, Required) // vtable for CClumpModelInfo
 SYM_DATA(vtable_CPedModelInfo, "_ZTV13CPedModelInfo", void, Required) // vtable for CPedModelInfo
 SYM_DATA(vtable_CVehicleModelInfo, "_ZTV17CVehicleModelInfo", void, Required) // vtable for CVehicleModelInfo
 SYM_DATA(vtable_CTaskSimpleRunNamedAnim, "_ZTV23CTaskSimpleRunNamedAnim", void, Required) // vtable for CTaskSimpleRunNamedAnim
@@ -213,6 +214,8 @@ SYM_FN(CMessages_AddBigMessage, "_ZN9CMessages13AddBigMessageEPtjt", void, Requi
 SYM_FN(CMessages_AddMessage, "_ZN9CMessages10AddMessageEPKcPtjtb", void, Required) // CMessages::AddMessage(char const*, unsigned short*, unsigned int, unsigned short, bool)
 SYM_FN(CMessages_AddMessageJumpQ, "_ZN9CMessages15AddMessageJumpQEPKcPtjtb", void, Required) // CMessages::AddMessageJumpQ(char const*, unsigned short*, unsigned int, unsigned short, bool)
 SYM_FN(CModelInfo_AddAtomicModel, "_ZN10CModelInfo14AddAtomicModelEi", void, Required) // CModelInfo::AddAtomicModel(int)
+SYM_FN(CModelInfo_AddClumpModel, "_ZN10CModelInfo13AddClumpModelEi", void, Required)
+SYM_FN(CModelInfo_ShutDown, "_ZN10CModelInfo8ShutDownEv", void, Required)
 SYM_FN(CModelInfo_AddPedModel, "_ZN10CModelInfo11AddPedModelEi", void, Required) // CModelInfo::AddPedModel(int)
 SYM_FN(CModelInfo_GetModelInfo, "_ZN10CModelInfo12GetModelInfoEPKcPi", void, Required) // CModelInfo::GetModelInfo(char const*, int*)
 SYM_FN(CModelInfoAccelerator_GetEntry, "_ZN21CModelInfoAccelerator8GetEntryEPP14CBaseModelInfoPiPc", void, Required) // CModelInfoAccelerator::GetEntry(CBaseModelInfo**, int*, char*)
