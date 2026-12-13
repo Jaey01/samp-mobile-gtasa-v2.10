@@ -79,9 +79,10 @@ void RpcHandlers::OnStopFlashGangZone(const proto::StopFlashGangZone& p)
 	}
 }
 
-static void ApplyObjectMaterial(CObject* pObject, const proto::ObjectMaterial& m, size_t maxTexNameLen)
+static void ApplyObjectMaterial(CObject* pObject, const proto::ObjectMaterial& m, size_t maxTexNameLen, uint16_t objectId, int rpc)
 {
 	if (!pObject) return;
+	spdlog::debug("ObjectMaterial RPC={} object={} model={} slot={} type={}", rpc, objectId, pObject->GetServerModelIndex(), m.materialIndex, m.materialType);
 
 	if (m.materialType == MATERIAL_TYPE_TEXTURE) {
 		if (m.txdName.size() >= maxTexNameLen || m.textureName.size() >= maxTexNameLen) {
@@ -151,7 +152,7 @@ void RpcHandlers::OnCreateObject(const proto::CreateObject& p)
 	}
 
 	for (const auto& mat : p.materials) {
-		ApplyObjectMaterial(pObject, mat, 32);
+		ApplyObjectMaterial(pObject, mat, 32, p.objectId, 44);
 	}
 
 	if (pObject && p.noCameraCol) {
@@ -195,7 +196,7 @@ void RpcHandlers::OnSetObjectMaterial(const proto::SetObjectMaterial& p)
 
 	CObject* pObject = pObjectPool->GetAt(p.objectId);
 	if (pObject) {
-		ApplyObjectMaterial(pObject, p.material, 33);
+		ApplyObjectMaterial(pObject, p.material, 33, p.objectId, 84);
 	}
 }
 

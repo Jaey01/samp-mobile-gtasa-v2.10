@@ -58,7 +58,7 @@ void ImGuiRenderer::drawText(const ImVec2& pos, const ImColor& color, const std:
 	drawTextRange(pos, color, text.c_str(), text.c_str() + text.length(), outlined, font_size, font, nullptr);
 }
 
-void ImGuiRenderer::drawTextRange(const ImVec2& pos, const ImColor& color, const char* begin, const char* end, bool outlined, float font_size, ImFont* font, ImColor* outLastColor)
+void ImGuiRenderer::drawTextRange(const ImVec2& pos, const ImColor& color, const char* begin, const char* end, bool outlined, float font_size, ImFont* font, ImColor* outLastColor, bool opaqueColorTags)
 {
 	if (!begin || !end || begin >= end) {
 		if (outLastColor) *outLastColor = color;
@@ -88,7 +88,7 @@ void ImGuiRenderer::drawTextRange(const ImVec2& pos, const ImColor& color, const
 			}
 
 			// preserve existing alpha (e.g. semi-transparent 3D labels / TextDraws)
-			parsedCol.w = color_cur.Value.w;
+			parsedCol.w = opaqueColorTags ? 1.0f : color_cur.Value.w;
 			color_cur = parsedCol;
 
 			text_cur += 7;

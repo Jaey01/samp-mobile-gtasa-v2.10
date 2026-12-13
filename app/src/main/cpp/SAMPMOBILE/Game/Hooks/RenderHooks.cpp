@@ -25,6 +25,11 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <array>
+#include <cstring>
+#include <fstream>
+#include <vector>
+#include <strings.h>
 
 DECL_HOOK(void, CRadar_ClearBlip, int32_t nIndex)
 {
@@ -79,6 +84,206 @@ DECL_HOOK(int, CWorld_FindPlayerSlotWithPedPointer, sa::CPed *pPlayersPed)
 
 std::atomic<int> g_lastObjectModel{-1};
 
+namespace {
+// Normal mode applies the targeted Rainbow diffuse correction; other modes are A/B tests.
+// RGBA diagnostics use local game data only, not an embedded copy of the PC texture.
+int s_rainbowTestMode = 0;
+RwTexture* s_rainbowRgba = nullptr;
+uint32_t s_rainbowLogged = 0;
+
+uint16_t readLE16(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+}
+uint32_t readLE32(const uint8_t* p) {
+    return static_cast<uint32_t>(readLE16(p)) | (static_cast<uint32_t>(readLE16(p + 2)) << 16);
+}
+
+RwTexture* createRainbowRgba()
+{
+    if (!Client::gameDir() || !*Client::gameDir()) return nullptr;
+    const std::string base = std::string(Client::gameDir()) + "/texdb/samp/samp";
+    std::ifstream index(base + ".txt");
+    std::string line;
+    int row = 0, match = -1;
+    while (std::getline(index, line)) {
+        if (line.empty() || line[0] != '"') continue;
+        if (line.compare(0, 13, "\"ws_gayflag1\"") == 0 &&
+            line.find("affiliate=") == std::string::npos) {
+            match = row;
+            break;
+        }
+        if (++row > 100000) return nullptr;
+    }
+    if (match < 0) return nullptr;
+    std::ifstream toc(base + ".etc.toc", std::ios::binary);
+    std::ifstream dat(base + ".etc.dat", std::ios::binary | std::ios::ate);
+    if (!toc || !dat) return nullptr;
+    const auto fileSize = dat.tellg();
+    uint8_t offsets[8]{};
+    toc.seekg(static_cast<std::streamoff>(match + 1) * 4);
+    if (!toc.read(reinterpret_cast<char*>(offsets), sizeof(offsets))) return nullptr;
+    const uint32_t start = readLE32(offsets), end = readLE32(offsets + 4);
+    if (fileSize < 0 || end <= start || end - start > 65536 ||
+        static_cast<uint64_t>(end) > static_cast<uint64_t>(fileSize)) return nullptr;
+    std::vector<uint8_t> record(end - start);
+    dat.seekg(start);
+    if (!dat.read(reinterpret_cast<char*>(record.data()), record.size()) || record.size() < 16) return nullptr;
+    constexpr size_t width = 64, height = 128, mip0Bytes = width * height * 2;
+    // Verified v2.10 TextureListing::GetRLESegSize: RGBA4444 is 4 bytes,
+    // not 2. The high height bit marks a complete mip chain.
+    // The record length at +8 includes the 4-byte RLE escape field at +12.
+    // Verified from the installed SAMP ETC record: 13176 = 13188 - 12.
+    if (readLE16(record.data()+2) != 0x8033 || readLE16(record.data()+4) != width ||
+        readLE16(record.data()+6) != (height | 0x8000) ||
+        readLE32(record.data()+8) != record.size()-12 ||
+        readLE32(record.data()+12) > 255) {
+        spdlog::warn("RAINBOWTEST invalid ETC header: format=0x{:X} w={} h=0x{:X} length={} record={} escape={}",
+            readLE16(record.data()+2),readLE16(record.data()+4),readLE16(record.data()+6),
+            readLE32(record.data()+8),record.size(),readLE32(record.data()+12));
+        return nullptr;
+    }
+    constexpr size_t fullBytes = 21846, paddedBytes = 21848;
+    const uint8_t escape = static_cast<uint8_t>(readLE32(record.data()+12));
+    std::vector<uint8_t> decoded;
+    decoded.reserve(paddedBytes);
+    for (size_t pos=16; pos<record.size();) {
+        size_t copies=1;
+        if (record[pos] == escape) {
+            if (record.size()-pos < 6) return nullptr;
+            copies=record[pos+1]; pos+=2;
+        }
+        if (record.size()-pos < 4 || copies > (paddedBytes-decoded.size())/4) return nullptr;
+        for (size_t i=0; i<copies; ++i) decoded.insert(decoded.end(),record.begin()+pos,record.begin()+pos+4);
+        pos+=4;
+    }
+    if (decoded.size()!=paddedBytes || decoded[fullBytes] || decoded[fullBytes+1]) return nullptr;
+    auto* image = RwImageCreate(width,height,32);
+    if (!image) return nullptr;
+    RwImageAllocatePixels(image);
+    if (!image->cpPixels || image->stride < static_cast<int>(width*4)) {
+        RwImageDestroy(image); return nullptr;
+    }
+    for (size_t y=0; y<height; ++y) {
+        auto* dst=image->cpPixels+y*image->stride;
+        for (size_t x=0; x<width; ++x) {
+            const uint16_t v=readLE16(decoded.data()+2*(y*width+x));
+            dst[4*x+0]=((v>>12)&15)*17;
+            dst[4*x+1]=((v>>8)&15)*17;
+            dst[4*x+2]=((v>>4)&15)*17;
+            dst[4*x+3]=(v&15)*17;
+        }
+    }
+    // Explicit 8888 + no mipmaps, isolating packed-format/mip upload.
+    // Never call RwTextureRasterGenerateMipmaps on this engine.
+    auto* raster=RwRasterCreate(width,height,32,rwRASTERFORMAT8888|rwRASTERTYPETEXTURE);
+    if (!raster || !RwRasterSetFromImage(raster,image)) {
+        if (raster) RwRasterDestroy(raster);
+        RwImageDestroy(image); return nullptr;
+    }
+    RwImageDestroy(image);
+    auto* texture=RwTextureCreate(raster);
+    if (!texture) { RwRasterDestroy(raster); return nullptr; }
+    eng::fn::RwTextureSetName(texture,"rainbow_diag_rgba");
+    RwTextureSetFilterModeMacro(texture,rwFILTERLINEAR);
+    RwTextureSetAddressingMacro(texture,rwTEXTUREADDRESSWRAP);
+    spdlog::info("RAINBOWTEST RGBA8888 uploaded {}x{} source={} decoded={}",width,height,record.size(),decoded.size());
+    return texture;
+}
+
+struct RainbowRenderProbe {
+    struct GeometryBackup { RpGeometry* geometry; RwUInt32 flags; };
+    struct MaterialBackup { RpMaterial* material; RwTexture* texture; float diffuse; };
+    std::array<GeometryBackup,16> geometries{};
+    std::array<MaterialBackup,32> materials{};
+    size_t geometryCount=0, materialCount=0;
+    int model=-1, mode=0;
+    bool log=false;
+
+    static RpAtomic* visit(RpAtomic* a, void* data) {
+        auto& self=*static_cast<RainbowRenderProbe*>(data);
+        if (!a || *reinterpret_cast<uint8_t*>(a)!=1 || !a->geometry) return a;
+        auto* g=a->geometry;
+        if (self.log) {
+            spdlog::info("RAINBOWDRAW model={} flags=0x{:08X} verts={} prelit={} materials={} mode={}",
+                self.model,g->flags,g->numVertices,g->preLitLum!=nullptr,g->matList.numMaterials,self.mode);
+        }
+        if (!g->matList.materials || g->matList.numMaterials<1 || g->matList.numMaterials>32) return a;
+        bool target=false;
+        for (int i=0;i<g->matList.numMaterials;++i) {
+            auto* m=g->matList.materials[i];
+            if (!m) continue;
+            auto* tex=m->texture; auto* raster=tex?tex->raster:nullptr;
+            const bool rainbowTexture=tex && strncasecmp(tex->name,"ws_gayflag1",sizeof(tex->name))==0;
+            if (self.log) {
+                const std::string name=tex?std::string(tex->name,strnlen(tex->name,sizeof(tex->name))):"<none>";
+                spdlog::info("RAINBOWDRAW slot={} tex={} raster={}x{} depth={} format=0x{:02X} filter=0x{:X} rgba={},{},{},{} ambient={} diffuse={}",
+                    i,name,raster?raster->width:0,raster?raster->height:0,raster?raster->depth:0,
+                    raster?raster->cFormat:0,tex?tex->filterAddressing:0,m->color.red,m->color.green,m->color.blue,m->color.alpha,m->surfaceProps.ambient,m->surfaceProps.diffuse);
+            }
+            // Normal rendering corrects only the known stock Rainbow texture.
+            // Diagnostic modes retain the single-material missing-texture fallback.
+            if (!rainbowTexture && !(self.mode!=0 && !tex && g->matList.numMaterials==1)) continue;
+            target=true;
+            const bool replaceTexture=(self.mode&2) && s_rainbowRgba;
+            const bool fixDiffuse=(self.mode==0 || (self.mode&4)) && m->surfaceProps.diffuse==0.0f;
+            // A/B testing on v2.10 confirmed diffuse=1 restores the original
+            // texture; no RGBA conversion or global lighting change is needed.
+            if ((replaceTexture || fixDiffuse) && self.materialCount<self.materials.size() &&
+                std::none_of(self.materials.begin(),self.materials.begin()+self.materialCount,[m](const auto& b){return b.material==m;})) {
+                self.materials[self.materialCount++]={m,tex,m->surfaceProps.diffuse};
+                if (replaceTexture) m->texture=s_rainbowRgba;
+                if (fixDiffuse) m->surfaceProps.diffuse=1.0f;
+                if (self.log) spdlog::info("{} model={} diffuse={} texture={}",
+                    self.mode==0?"RAINBOWFIX":"RAINBOWTEST",self.model,m->surfaceProps.diffuse,m->texture?m->texture->name:"<none>");
+            }
+        }
+        if (target && (self.mode&1) && self.geometryCount<self.geometries.size() &&
+            std::none_of(self.geometries.begin(),self.geometries.begin()+self.geometryCount,[g](const auto& b){return b.geometry==g;})) {
+            self.geometries[self.geometryCount++]={g,g->flags};
+            g->flags &= ~static_cast<RwUInt32>(rpGEOMETRYLIGHT);
+        }
+        return a;
+    }
+
+    explicit RainbowRenderProbe(sa::CEntity* entity) {
+        if (!entity || !entity->m_pRwObject || entity->m_nModelIndex<18835 || entity->m_nModelIndex>18842) return;
+        model=entity->m_nModelIndex;mode=s_rainbowTestMode;
+        const uint32_t bit=1u<<(model-18835);
+        log=(s_rainbowLogged&bit)==0;
+        // The stock-texture correction must run on every draw, not only the first log.
+        if (log) {
+            s_rainbowLogged|=bit;
+            auto* obj=CObject::FindByGtaEntity(entity);
+            int id=-1;
+            if (pNetGame && pNetGame->GetObjectPool()) {
+                auto found=pNetGame->GetObjectPool()->FindIDFromGtaPtr(entity);
+                if (found!=INVALID_OBJECT_ID) id=found;
+            }
+            spdlog::info("RAINBOWDRAW object={} model={} overrides={}",id,model,obj&&obj->m_bHasCustomObjectMaterial);
+        }
+        ForEachObjectAtomic(entity->m_pRwObject,visit,this);
+    }
+    ~RainbowRenderProbe() {
+        while (materialCount) {const auto& b=materials[--materialCount];b.material->texture=b.texture;b.material->surfaceProps.diffuse=b.diffuse;}
+        while (geometryCount) {const auto& b=geometries[--geometryCount];b.geometry->flags=b.flags;}
+    }
+};
+}
+
+bool Hooks::setRainbowRenderTest(int mode)
+{
+    if (mode<0 || mode>7) return false;
+    if ((mode&2) && !s_rainbowRgba) {
+        s_rainbowRgba=createRainbowRgba();
+        if (!s_rainbowRgba) {spdlog::warn("RAINBOWTEST RGBA creation failed; mode unchanged");return false;}
+    }
+    s_rainbowTestMode=mode;
+    s_rainbowLogged=0;
+    if (!(mode&2) && s_rainbowRgba) {RwTextureDestroy(s_rainbowRgba);s_rainbowRgba=nullptr;}
+    spdlog::info("RAINBOWTEST mode={}",mode);
+    return true;
+}
+
 DECL_HOOK(int32_t, CObject_Render, sa::CObject *_this)
 {
 	if (_this)
@@ -103,7 +308,11 @@ DECL_HOOK(int32_t, CObject_Render, sa::CObject *_this)
 		}
 	}
 
-	int32_t result = CObject_Render(_this);
+	int32_t result;
+	{
+		RainbowRenderProbe rainbow(_this);
+		result = CObject_Render(_this);
+	}
 	g_lastObjectModel.store(-1, std::memory_order_relaxed);
 
 	if (pObject)
@@ -315,6 +524,8 @@ DECL_HOOK(void, CRenderer_RenderEverythingBarRoads)
 			touchedCullMode = true;
 		}
 
+		{
+		RainbowRenderProbe rainbow(entity);
 		const uint8_t rwType = *reinterpret_cast<const uint8_t *>(rwObj);
 		if (rwType == 1 /* rpATOMIC */)
 		{
@@ -332,6 +543,7 @@ DECL_HOOK(void, CRenderer_RenderEverythingBarRoads)
 			eng::fn::RpClumpRender(reinterpret_cast<RpClump *>(rwObj));
 		}
 
+		}
 		g_lastObjectModel.store(-1, std::memory_order_relaxed);
 		if (matObj)
 		{

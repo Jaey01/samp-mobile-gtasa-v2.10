@@ -3,6 +3,7 @@
 #include "Object.h"
 #include "Util.h"
 #include "../UI/UI.h"
+#include "../UI/ImGuiRenderer.h"
 #include "../Client.h"
 
 #include <imgui.h>
@@ -75,14 +76,17 @@ RwTexture* MaterialTextGenerator::Create(int iSizeX, int iSizeY, const char* szF
 	uint8_t b = (dwBackgroundColor) & 0xFF;
 	uint8_t g = (dwBackgroundColor >> 8) & 0xFF;
 	uint8_t r = (dwBackgroundColor >> 16) & 0xFF;
-	uint8_t a = (dwBackgroundColor >> 24) & 0xFF;
-	uint32_t dwBackground = (r | (g << 8) | (b << 16) | (a << 24));
+	// PC uses X8R8G8B8 for nonzero backgrounds and A8R8G8B8 for zero.
+	RwRGBA background = {r, g, b, static_cast<uint8_t>(dwBackgroundColor ? 255 : 0)};
 
 	m_camera->frameBuffer = raster;
 	SetRenderWareCamera(m_camera);
 
-	RwCameraClear(m_camera, (RwRGBA*) &dwBackground, 3);
-	RwCameraBeginUpdate(m_camera);
+	if (!RwCameraClear(m_camera, &background, rwCAMERACLEARIMAGE) || !RwCameraBeginUpdate(m_camera)) {
+		m_camera->frameBuffer = nullptr;
+		RwTextureDestroy(bufferTexture);
+		return nullptr;
+	}
 
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*) true);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*) true);
@@ -141,6 +145,8 @@ void MaterialTextGenerator::Render(int iSizeX, int iSizeY, const char* szFontNam
 		ImGui::NewFrame();
 
 		ImFont* pFont = pUI->font();
+		// Obtain the current frame draw list after NewFrame, not the stale UI list.
+		ImGuiRenderer textRenderer(ImGui::GetBackgroundDrawList(), pFont);
 		float fFontSize = byteFontSize > 0 ? (float) byteFontSize : 1.0f;
 
 		// text color
@@ -163,13 +169,19 @@ void MaterialTextGenerator::Render(int iSizeX, int iSizeY, const char* szFontNam
 			}
 		}
 
+		// PC FontNextGlyphColor makes explicit color tags opaque and carries them across lines.
+		ImColor currentColor(r, g, b, a);
+		auto drawLine = [&](const ImVec2& pos, const std::string& line) {
+			textRenderer.drawTextRange(pos, currentColor, line.data(), line.data() + line.size(),
+				false, fFontSize, pFont, &currentColor, true);
+		};
 		// text align (matches PC SA-MP: 0=DT_LEFT, 1=DT_CENTER|DT_VCENTER, 2=DT_RIGHT)
 		ImVec2 _veecPos = ImVec2(0.0f, 0.0f);
 		switch (byteAlign) {
 			case MATERIAL_ALIGN_LEFT: {
 				for (const auto& line : lines) {
 					if (!line.empty()) {
-						pUI->renderer()->drawText(_veecPos, ImColor(r, g, b, a), line, false, fFontSize, pFont);
+						drawLine(_veecPos, line);
 					}
 					_veecPos.y += fFontSize;
 				}
@@ -184,9 +196,9 @@ void MaterialTextGenerator::Render(int iSizeX, int iSizeY, const char* szFontNam
 
 				for (const auto& line : lines) {
 					if (!line.empty()) {
-						ImVec2 lineSize = pUI->renderer()->calculateTextSize(line, fFontSize);
+						ImVec2 lineSize = textRenderer.calculateTextSize(line, fFontSize);
 						_veecPos.x = ((float) iSizeX - lineSize.x) * 0.5f;
-						pUI->renderer()->drawText(_veecPos, ImColor(r, g, b, a), line, false, fFontSize, pFont);
+						drawLine(_veecPos, line);
 					}
 					_veecPos.y += fFontSize;
 				}
@@ -195,9 +207,9 @@ void MaterialTextGenerator::Render(int iSizeX, int iSizeY, const char* szFontNam
 			case MATERIAL_ALIGN_RIGHT: {
 				for (const auto& line : lines) {
 					if (!line.empty()) {
-						ImVec2 lineSize = pUI->renderer()->calculateTextSize(line, fFontSize);
+						ImVec2 lineSize = textRenderer.calculateTextSize(line, fFontSize);
 						_veecPos.x = (float) iSizeX - lineSize.x;
-						pUI->renderer()->drawText(_veecPos, ImColor(r, g, b, a), line, false, fFontSize, pFont);
+						drawLine(_veecPos, line);
 					}
 					_veecPos.y += fFontSize;
 				}

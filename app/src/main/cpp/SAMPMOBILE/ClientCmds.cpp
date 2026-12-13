@@ -16,6 +16,12 @@
 #include "Game/Scripting.h"
 #include "Game/Vehicle.h"
 #include "Game/Util.h"
+#include "Game/Aimstuff.h"
+#include "Game/Object.h"
+#include "Game/ObjectUVAnim.h"
+#include "Net/ObjectPool.h"
+#include <cmath>
+#include <cstring>
 #include "Game/Engine/PatchRegistry.h"
 #include "Net/NetGame.h"
 #include "Net/NetCap.h"
@@ -288,6 +294,125 @@ void cmdCameraTargetDebug(const std::string& params)
 	}
 }
 
+namespace {
+std::string diagTextureName(const RwTexture* tex)
+{
+    return tex ? std::string(tex->name, strnlen(tex->name, sizeof(tex->name))) : "<none>";
+}
+
+RpAtomic* dumpMaterialAtomic(RpAtomic* atomic, void*)
+{
+    if (!atomic || *reinterpret_cast<const uint8_t*>(atomic) != 1 || !atomic->geometry) return atomic;
+    const auto* g = atomic->geometry;
+    spdlog::info("MATDIAG geometry flags=0x{:08X} vertices={} materials={} prelit={}",
+        g->flags, g->numVertices, g->matList.numMaterials, g->preLitLum != nullptr);
+    if ((g->flags & rpGEOMETRYPRELIT) && !(g->flags & rpGEOMETRYNATIVE) &&
+        g->preLitLum && g->numVertices > 0) {
+        const auto c = g->preLitLum[0];
+        spdlog::info("MATDIAG first vertex RGBA={},{},{},{}", c.red, c.green, c.blue, c.alpha);
+    }
+    for (int i = 0; g->matList.materials && i < g->matList.numMaterials && i < 32; ++i) {
+        const auto* m = g->matList.materials[i];
+        if (!m) continue;
+        const auto* r = m->texture ? m->texture->raster : nullptr;
+        spdlog::info("MATDIAG slot={} texture={} raster={}x{} depth={} RGBA={},{},{},{} ambient={} diffuse={}",
+            i, diagTextureName(m->texture), r ? r->width : 0, r ? r->height : 0, r ? r->depth : 0,
+            m->color.red, m->color.green, m->color.blue, m->color.alpha,
+            m->surfaceProps.ambient, m->surfaceProps.diffuse);
+    }
+    return atomic;
+}
+}
+
+// Local-only, on demand: diagnose the object under the camera ray or a supplied
+// SA-MP object ID. Does not send a server RPC or modify render state.
+void cmdMaterialDiag(const std::string& params)
+{
+    if (!pUI || !pNetGame) return;
+    auto* pool = pNetGame->GetObjectPool();
+    if (!pool) return;
+    CObject* obj = nullptr;
+    sa::CEntity* entity = nullptr;
+    int id = -1;
+    if (params == "rainbow") {
+        int count=0;
+        for (int i=0;i<=pool->GetLargestObjectId() && i<MAX_OBJECTS;++i) {
+            auto* candidate=pool->GetAt(static_cast<OBJECTID>(i));
+            if (!candidate || !candidate->m_entity || !candidate->m_entity->m_pRwObject) continue;
+            auto* e=candidate->m_entity;
+            if (e->m_nModelIndex<18835 || e->m_nModelIndex>18842) continue;
+            spdlog::info("MATDIAG rainbow object={} engineModel={} serverModel={} overrides={}",i,e->m_nModelIndex,candidate->GetServerModelIndex(),candidate->m_bHasCustomObjectMaterial);
+            ForEachObjectAtomic(e->m_pRwObject,dumpMaterialAtomic,nullptr);
+            if (++count>=32) break;
+        }
+        pUI->chat()->addInfoMessage("MATDIAG: %d loaded Rainbow objects; details in log",count);
+        return;
+    }
+    if (!params.empty()) {
+        char* end = nullptr;
+        const long value = std::strtol(params.c_str(), &end, 10);
+        if (end == params.c_str() || *end || value < 0 || value >= MAX_OBJECTS) {
+            pUI->chat()->addInfoMessage("Usage: /matdiag [object ID]");
+            return;
+        }
+        id = static_cast<int>(value);
+        obj = pool->GetAt(static_cast<OBJECTID>(id));
+        if (obj) entity = obj->m_entity;
+    } else if (const auto* cam = GameGetInternalAim()) {
+        const float len = std::sqrt(cam->f1x*cam->f1x + cam->f1y*cam->f1y + cam->f1z*cam->f1z);
+        if (std::isfinite(len) && len > 0.001f &&
+            std::isfinite(cam->pos1x) && std::isfinite(cam->pos1y) && std::isfinite(cam->pos1z)) {
+            const float x = cam->f1x/len, y = cam->f1y/len, z = cam->f1z/len;
+            sa::CVector start{cam->pos1x+x, cam->pos1y+y, cam->pos1z+z};
+            sa::CVector finish{cam->pos1x+100*x, cam->pos1y+100*y, cam->pos1z+100*z};
+            sa::CColPoint hit{};
+            ProcessLineOfSight(&start, &finish, &hit, &entity, true, false, false, true, false, false, false, false);
+            if (entity) {
+                const auto found = pool->FindIDFromGtaPtr(entity);
+                if (found != INVALID_OBJECT_ID) {
+                    id = found;
+                    obj = pool->GetAt(found);
+                }
+            }
+        }
+    }
+    if (!entity || !entity->m_pRwObject) {
+        pUI->chat()->addInfoMessage("MATDIAG: no loaded target; aim at the object or use /matdiag ID");
+        return;
+    }
+    spdlog::info("MATDIAG object={} engineModel={} serverModel={} overrides={}",
+        id, entity->m_nModelIndex, obj ? obj->GetServerModelIndex() : -1,
+        obj && obj->m_bHasCustomObjectMaterial);
+    if (obj && obj->m_bHasCustomObjectMaterial) {
+        for (int i = 0; i < MAX_MATERIALS; ++i) {
+            const auto& m = obj->m_Material[i];
+            if (m.iType == MATERIAL_TYPE_NONE) continue;
+            spdlog::info("MATDIAG override slot={} type={} texture={} color=0x{:08X} created={}",
+                i, m.iType, diagTextureName(m.pMaterialTexture), m.dwMaterialColor, m.bTextureWasCreated);
+        }
+    }
+    ForEachObjectAtomic(entity->m_pRwObject, dumpMaterialAtomic, nullptr);
+    pUI->chat()->addInfoMessage("MATDIAG: object=%d model=%d; details saved to client log", id, static_cast<int>(entity->m_nModelIndex));
+}
+
+void cmdRainbowTest(const std::string& params)
+{
+    if (!pUI) return;
+    int mode=-1;
+    if (params=="normal" || params=="off") mode=0;
+    else if (params=="unlit") mode=1;
+    else if (params=="rgba") mode=2;
+    else if (params=="both") mode=3;
+    else if (params=="diffuse") mode=4;
+    else if (params=="rgba-diffuse") mode=6;
+    if (mode<0) {
+        pUI->chat()->addInfoMessage("Usage: /rainbowtest normal|unlit|rgba|both|diffuse|rgba-diffuse");
+        return;
+    }
+    if (Hooks::setRainbowRenderTest(mode)) pUI->chat()->addInfoMessage("RAINBOWTEST: %s",params.c_str());
+    else pUI->chat()->addInfoMessage("RAINBOWTEST: failed; see log");
+}
+
 void cmdTestDeathWindow(const std::string& params)
 {
 	if (!pUI || !pUI->deathwindow()) return;
@@ -421,6 +546,8 @@ void cmdCmds(const std::string& params)
 		pUI->chat()->addInfoMessage(L10N("/clearmychat -> Clear Local Chat Window", "/clearmychat -> 清除本地聊天窗口"));
 		pUI->chat()->addInfoMessage(L10N("/save [note] / /rs [note] -> Save Position (Script / Raw)", "/save [note] / /rs [note] -> 保存位置（脚本/原始）"));
 		pUI->chat()->addInfoMessage("/dl / /ctd -> Toggle Vehicle / CameraTarget Debug Labels");
+		pUI->chat()->addInfoMessage("/matdiag [ID|rainbow] -> Inspect object materials (local log)");
+		pUI->chat()->addInfoMessage("/rainbowtest normal|unlit|rgba|both|diffuse|rgba-diffuse -> Local A/B test");
 		pUI->chat()->addInfoMessage("/netstats / /svrnetstats -> Toggle Network Stats (F5 / F10)");
 		pUI->chat()->addInfoMessage("/dw / /testdw -> Toggle / Test Death Window");
 		pUI->chat()->addInfoMessage("/netcap on|off -> Record network packets to netcap/ (debug)");
@@ -617,6 +744,8 @@ void ClientCmds::initialize()
 		pUI->chat()->addClientCommand("rcon", cmdRcon);
 		pUI->chat()->addClientCommand("dl", cmdDL);
 		pUI->chat()->addClientCommand("ctd", cmdCameraTargetDebug);
+		pUI->chat()->addClientCommand("matdiag", cmdMaterialDiag);
+		pUI->chat()->addClientCommand("rainbowtest", cmdRainbowTest);
 		pUI->chat()->addClientCommand("dw", cmdDW);
 		pUI->chat()->addClientCommand("testdw", cmdTestDeathWindow);
 		pUI->chat()->addClientCommand("netstats", cmdNetStats);
